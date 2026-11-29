@@ -1,6 +1,6 @@
 """The verifier's tool list, as the model sees it. Runs on the hosted side, next to the model.
 
-`claude -p` talks to this over MCP. Nothing here touches the app, the process or the repo: every call is handed
+The verifier talks to this over MCP. Nothing here touches the app, the process or the repo: every call is handed
 to the harness (service/harness.py), which queues it for the user's tool server and waits for the result. The
 tool names, descriptions and arguments are defined here, by the service, never by the client.
 """
@@ -8,6 +8,7 @@ import asyncio
 import base64
 import json
 import os
+import threading
 import urllib.request
 
 from mcp.server.mcpserver import MCPServer
@@ -16,11 +17,19 @@ SERVICE = os.environ["GT_SERVICE"]
 RUN, TOKEN, UNIT = os.environ["GT_RUN"], os.environ["GT_TOKEN"], os.environ["GT_UNIT"]
 ROLE = os.environ["GT_ROLE"]                         # discovery | case
 ALLOWED = set(json.loads(os.environ["GT_TOOLS"]))    # the harness decides which tools this conversation gets
+CALLS_LEFT = int(os.environ["GT_MAX_TOOL_CALLS"]) if "GT_MAX_TOOL_CALLS" in os.environ else None
+CALL_LOCK = threading.Lock()
 
 server = MCPServer("gt")
 
 
 def _post(path, payload):
+    global CALLS_LEFT
+    if CALLS_LEFT is not None:
+        with CALL_LOCK:
+            if CALLS_LEFT == 0:
+                return {"text": "refused: this conversation reached its tool call limit"}
+            CALLS_LEFT -= 1
     req = urllib.request.Request(f"{SERVICE}/internal/runs/{RUN}/{path}", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {TOKEN}"})
     with urllib.request.urlopen(req, timeout=600) as r:

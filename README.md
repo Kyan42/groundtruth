@@ -48,9 +48,9 @@ This is a working prototype, and a lot is still going to be added!
 
 ## Try it
 
-You need macOS or Linux, Python 3.12 or newer, [Claude Code](https://claude.com/claude-code) installed and signed in
-(the verifier runs its model sessions through `claude -p`; set `GT_CLAUDE` if it is not at `~/.local/bin/claude`), and
-an app of yours running at a local address with data that is safe to change.
+You need macOS or Linux, Python 3.12 or newer, and an app of yours running at a local address with data that is safe
+to change. For a local verifier, install and sign in to either [Claude Code](https://claude.com/claude-code) or the
+[recent Codex CLI](https://learn.chatgpt.com/docs/auth#openai-authentication).
 
 ... or just point your agent to this repo and ask it to set it up!
 
@@ -59,19 +59,38 @@ an app of yours running at a local address with data that is safe to change.
 ```
 
 ```bash
-bin/groundtruth up
+bin/groundtruth up --verifier codex  # after codex login
+# For Claude Code, use: bin/groundtruth up --verifier claude
 ```
 
-`up` starts the verifier and the results pages on your machine (ports 8790 and 8900). Then, from your project's
-folder, give your coding agent the skill:
+`up` starts the verifier and the results pages on your machine (ports 8790 and 8900). A new service defaults to
+Claude. The verifier choice applies to drafting and verification and is independent of your coding agent.
+Codex uses a fresh `codex exec` session with your CLI sign-in. Use `GT_CODEX` if the CLI is not on `PATH`, or
+`GT_CLAUDE` if Claude is not at `~/.local/bin/claude`. Add `--model` to select a specific model.
+
+If you have a global Codex `AGENTS.md` or `AGENTS.override.md`, sign in once with a separate Codex home so your
+coding instructions stay out of verification:
+
+```bash
+mkdir -p "$HOME/.groundtruth/codex"
+CODEX_HOME="$HOME/.groundtruth/codex" codex login
+GT_CODEX_HOME="$HOME/.groundtruth/codex" bin/groundtruth up --verifier codex
+```
+
+If the service is already running with another verifier, stop it before switching, or start the new one on a
+different `--service-port` and pass its URL to `draft` and `verify` with `--service`. If you previously ran
+`groundtruth login` for a hosted service, point those commands at the local service with
+`--service http://127.0.0.1:8790` (or set `GT_SERVICE`). Pass `--no-push` to `verify` to keep that run's report local.
+
+Then, from your project's folder, give your coding agent the skill:
 
 ```bash
 /path/to/bin/groundtruth install-skills .
 ```
 
-Add `--agent copilot` for GitHub Copilot. Now ask your agent for a change and say "use groundtruth to verify it". It
-drafts claims from your words, shows them to you, approves them when you say they are right, builds, and runs the
-verifier.
+Add `--agent copilot` for GitHub Copilot or `--agent agents` for Codex. Now ask your agent for a change and say
+"use groundtruth to verify it". It drafts claims from your words, shows them to you, approves them when you say
+they are right, builds, and runs the verifier.
 
 The same steps by hand, from your project's folder:
 

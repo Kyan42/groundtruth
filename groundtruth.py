@@ -20,11 +20,11 @@ For running Groundtruth itself (the older names still work, with their older arg
   decide   <repo> <feature> <property> <case> intended|bug   # the older answer
   push     <repo> [run id] [--store URL] [--project NAME] # upload a finished run to the store
   report   <repo> [run id]                                # the HTML report of a run
-  serve    [--port 8790] [--model M] [--host H] [--data DIR]   # the verifier service ("hosted" half), as its own process
+  serve    [--port 8790] [--verifier claude|codex] [--model M] [--host H] [--data DIR]
   store    [--port 8900] [--data DIR] [--host H]          # the results store and the pages
   users    add <name> [--limit DOLLARS] | list | limit <name> <DOLLARS|none> | remove <name> | token <name>   [--data DIR]
            # who may use a hosted Groundtruth (GT_HOSTED=1; see store/hosting.py), run where its data is kept
-  up       [--service-port 8790] [--store-port 8900]      # start the service and the store if they are not running
+  up       [--verifier claude|codex] [--model M] [--service-port 8790] [--store-port 8900]
   status   [--service-port 8790] [--store-port 8900]
   install-skills <project> [--remove]                     # copy skills/*/SKILL.md into <project>/.claude/skills/
   The everyday commands also take the app folder as their first word (claims <repo> <feature>, verify <repo> <feature>, ...).
@@ -272,7 +272,7 @@ def try_reset(cmd: str, cwd):
 
 def cmd_serve(a):
     from service.server import serve
-    serve(a.port, a.model, getattr(a, "host", None), data_dir=getattr(a, "data", None))
+    serve(a.port, a.model, getattr(a, "host", None), data_dir=getattr(a, "data", None), verifier=a.verifier)
 
 
 def cmd_verify(a):
@@ -667,7 +667,8 @@ NAMES = {"service": "Verifier service", "store": "Results store"}
 _STARTED = []
 
 
-def bring_up(service_port=SERVICE_PORT, store_port=STORE_PORT, run_dir: Path = None, store_data=None, wait=20.0, say=print) -> bool:
+def bring_up(service_port=SERVICE_PORT, store_port=STORE_PORT, run_dir: Path = None, store_data=None, wait=20.0,
+             say=print, *, verifier=None, model=None) -> bool:
     """Start whichever of the two is not answering, detached, and wait for it. Never stops or restarts anything."""
     run_dir = Path(run_dir or RUN_DIR)
     ok = True
@@ -675,6 +676,12 @@ def bring_up(service_port=SERVICE_PORT, store_port=STORE_PORT, run_dir: Path = N
         name, url = NAMES[role], f"http://127.0.0.1:{port}"
         got, body = health(port)
         if got == role:
+            if role == "service" and (verifier or model):
+                running = body.get("verifier", "claude") if "model" in body else "hosted"
+                if running != (verifier or "claude") or (model is not None and model != body.get("model")):
+                    say(f"{name}: {running} is already running at {url} (model {body.get('model', 'unknown')}). "
+                        "Stop it or choose another --service-port and point draft and verify at it with --service.")
+                    return False
             say(f"{name}: already running at {url}" + (f" (version {body.get('version')})" if role == "service" else ""))
             continue
         if got != "none":
@@ -686,6 +693,11 @@ def bring_up(service_port=SERVICE_PORT, store_port=STORE_PORT, run_dir: Path = N
         run_dir.mkdir(parents=True, exist_ok=True)
         log = run_dir / f"{role}-{port}.log"
         cmd = [sys.executable, str(HERE / "groundtruth.py"), "serve" if role == "service" else "store", "--port", str(port)]
+        if role == "service":
+            if verifier:
+                cmd += ["--verifier", verifier]
+            if model:
+                cmd += ["--model", model]
         if role == "store" and store_data:
             cmd += ["--data", str(store_data)]
         with open(log, "w") as fh:
@@ -720,7 +732,9 @@ def status_lines(service_port=SERVICE_PORT, store_port=STORE_PORT) -> tuple[list
         name, url = NAMES[role], f"http://127.0.0.1:{port}"
         got, body = health(port)
         if got == role:
+            verifier = f", verifier {body['verifier']}" if role == "service" and body.get("verifier") else ""
             lines.append(f"{name}: running at {url}" + (f", version {body.get('version')}" + (f", model {body['model']}" if body.get("model") else "")
+                                                      + verifier
                                                       if role == "service" else ""))
             continue
         ok = False
@@ -734,7 +748,7 @@ def status_lines(service_port=SERVICE_PORT, store_port=STORE_PORT) -> tuple[list
 
 
 def cmd_up(a):
-    if not bring_up(a.service_port, a.store_port):
+    if not bring_up(a.service_port, a.store_port, verifier=a.verifier, model=a.model):
         sys.exit(1)
 
 
@@ -1396,7 +1410,8 @@ def main(argv=None):
     pu = sub.add_parser("push", help="upload a finished run"); pu.add_argument("repo"); pu.add_argument("run", nargs="?"); pu.add_argument("--store")
     pu.add_argument("--project"); pu.set_defaults(fn=cmd_push)
     p = sub.add_parser("report", help="the HTML report of a run"); p.add_argument("repo"); p.add_argument("run", nargs="?"); p.set_defaults(fn=cmd_report)
-    s = sub.add_parser("serve", help="the verifier service"); s.add_argument("--port", type=int, default=8790); s.add_argument("--model", default="claude-sonnet-5-5"); s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("serve", help="the verifier service"); s.add_argument("--port", type=int, default=8790); s.add_argument("--model"); s.set_defaults(fn=cmd_serve)
+    s.add_argument("--verifier", choices=("claude", "codex"), default="claude")
     s.add_argument("--host"); s.add_argument("--data")
     st = sub.add_parser("store", help="the results store and the pages"); st.add_argument("--port", type=int, default=8900); st.add_argument("--data"); st.set_defaults(fn=cmd_store)
     st.add_argument("--host")
@@ -1407,6 +1422,9 @@ def main(argv=None):
         c = sub.add_parser(name, help="start the service and the store" if name == "up" else "whether they are running")
         c.add_argument("--service-port", type=int, default=SERVICE_PORT)
         c.add_argument("--store-port", type=int, default=STORE_PORT); c.set_defaults(fn=fn)
+        if name == "up":
+            c.add_argument("--verifier", choices=("claude", "codex"))
+            c.add_argument("--model")
     c = sub.add_parser("install-skills", help="copy the agent skills into a project"); c.add_argument("project"); c.add_argument("--remove", action="store_true")
     c.add_argument("--agent", choices=sorted(SKILL_HOMES), default="claude", help="which coding agent's skills folder to use (default: claude)"); c.set_defaults(fn=cmd_install_skills)
     a = ap.parse_args(argv)

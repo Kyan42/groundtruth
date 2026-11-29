@@ -32,6 +32,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import codex
 from .harness import VERSION, Draft, Run, default_workdir
 
 RUNS, DRAFTS = {}, {}        # id -> Run or Draft while it works; draft id -> Draft, until collected and expired
@@ -139,7 +140,10 @@ class Handler(BaseHTTPRequestHandler):
     def _get(self):
         if self.path == "/health":
             if not self.cfg["hosted"]:
-                return self._json(200, {"ok": True, "version": VERSION, "model": self.cfg["model"]})
+                info = {"ok": True, "version": VERSION, "model": self.cfg["model"] or "Codex default"}
+                if self.cfg["verifier"] == "codex":
+                    info["verifier"] = "codex"
+                return self._json(200, info)
             uid = self._token_user()           # a token, when one is sent, must be valid: login checks it this way
             return self._json(200, {"ok": True, "version": VERSION} | ({"user": self.cfg["store"].user_name(uid)} if uid else {}))
         m = re.fullmatch(r"/v1/drafts/(\w+)", self.path)
@@ -176,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/drafts":
             self._limit(uid)
             try:
-                job = Draft(body.get("input") or {}, cfg["model"], cfg["workdir"], cfg["internal_url"])
+                job = Draft(body.get("input") or {}, cfg["model"], cfg["workdir"], cfg["internal_url"], verifier=cfg["verifier"])
             except ValueError as e:
                 return self._json(400, {"error": "bad_input", "message": str(e)})
             self._metered(job, uid, "draft")
@@ -188,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/runs":
             self._limit(uid)
             try:
-                run = Run(body.get("input") or {}, cfg["model"], cfg["workdir"], cfg["internal_url"])
+                run = Run(body.get("input") or {}, cfg["model"], cfg["workdir"], cfg["internal_url"], verifier=cfg["verifier"])
             except ValueError as e:
                 return self._json(400, {"error": "bad_input", "message": str(e)})
             self._metered(run, uid, "run")
@@ -240,14 +244,25 @@ def _prune_drafts():
             DRAFTS.pop(did, None)
 
 
-def make_server(port=0, model=DEFAULT_MODEL, host="127.0.0.1", hosted=False, data_dir=None, workdir=None):
+def make_server(port=0, model=None, host="127.0.0.1", hosted=False, data_dir=None, workdir=None, *, verifier="claude"):
     """The service, not yet serving. Hosted, it opens the results store's database in data_dir for its users."""
+    if verifier == "codex":
+        from store.hosting import LOOPBACK_NAMES
+        if hosted or host not in LOOPBACK_NAMES:
+            raise ValueError("The Codex verifier uses your local sign-in and can only run on a local verifier service.")
+        codex.executable()
+        codex.verifier_home()
+    elif verifier == "claude":
+        model = model or DEFAULT_MODEL
+    else:
+        raise ValueError(f"Unknown verifier: {verifier}. Choose claude or codex.")
     store = None
     if hosted:
         from store.db import Store
         from store.hosting import data_dir as default_data
         store = Store(data_dir or default_data(), hosted=True)
-    cfg = {"model": model, "workdir": workdir or default_workdir(), "hosted": bool(hosted), "store": store}
+    cfg = {"model": model, "verifier": verifier, "workdir": workdir or default_workdir(),
+           "hosted": bool(hosted), "store": store}
     httpd = ThreadingHTTPServer((host, port), type("ServiceHandler", (Handler,), {"cfg": cfg}))
     httpd.daemon_threads = True
     # service/proxy.py, started by each conversation on this machine, reaches the internal routes here.
@@ -256,12 +271,16 @@ def make_server(port=0, model=DEFAULT_MODEL, host="127.0.0.1", hosted=False, dat
     return httpd
 
 
-def serve(port=8790, model=DEFAULT_MODEL, host=None, hosted=None, data_dir=None):
+def serve(port=8790, model=None, host=None, hosted=None, data_dir=None, *, verifier="claude"):
     from store.hosting import bind_host, hosted_from_env
     hosted = hosted_from_env() if hosted is None else hosted
     host = bind_host(host, hosted)
-    httpd = make_server(port, model, host, hosted, data_dir)
+    try:
+        httpd = make_server(port, model, host, hosted, data_dir, verifier=verifier)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     cfg = httpd.cfg
+    model = cfg["model"] or "Codex default"
     where = f"http://{host}:{httpd.server_address[1]}"
     if hosted:
         users = len(cfg["store"].list_users())
@@ -269,15 +288,16 @@ def serve(port=8790, model=DEFAULT_MODEL, host=None, hosted=None, data_dir=None)
         if not users:
             print("No users yet: add one with groundtruth.py users add <name> --limit DOLLARS", flush=True)
     else:
-        print(f"verifier service on {where} (model {model}, work dir {cfg['workdir']})", flush=True)
+        print(f"verifier service on {where} ({verifier}, model {model}, work dir {cfg['workdir']})", flush=True)
     httpd.serve_forever()
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8790)
-    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--verifier", choices=("claude", "codex"), default="claude")
+    ap.add_argument("--model")
     ap.add_argument("--host")
     ap.add_argument("--data")
     a = ap.parse_args()
-    serve(a.port, a.model, a.host, data_dir=a.data)
+    serve(a.port, a.model, a.host, data_dir=a.data, verifier=a.verifier)
