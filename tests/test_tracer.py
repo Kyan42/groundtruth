@@ -26,7 +26,7 @@ class FakeRun:
     def call_local(self, tool, args):
         return self.cat.run(tool, args)
 
-    def _claude(self, msg, system, extra, name, timeout=0):
+    def label_session(self, msg, system, name):
         hit = re.search(r"Search hit at (\S+):(\d+)", msg)
         path, line = hit.group(1), int(hit.group(2))
         marked = next(l for l in msg.splitlines() if l.startswith(">>"))

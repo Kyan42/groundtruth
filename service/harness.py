@@ -28,7 +28,7 @@ The harness, not the model, enforces the rules:
       else                                     -> cant_tell    (nothing that was planned fell under the property)
   - properties that measure the process have their cases run first.
 
-The model is reached through `claude -p` (the only authenticated path on this machine).
+The model runs in its own Claude Code session, or in a separate Codex session for a local Codex verifier.
 """
 import json
 import os
@@ -42,7 +42,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import prompts
+from . import codex, prompts
 from .trace import PAGE_REF, PAGE_REF_PROBLEM, TraceError, Tracer, anchor_problems, build_plan, cases_problems
 
 HERE = Path(__file__).resolve().parent
@@ -673,11 +673,11 @@ class Draft:
     """One draft job: a single model conversation, run the way a run's conversations are (Run.converse), with no tool
     but submit_draft. Nothing is stored but its usage."""
 
-    def __init__(self, inp, model, workdir: Path, internal_url: str):
+    def __init__(self, inp, model, workdir: Path, internal_url: str, *, verifier="claude"):
         self.input = clean_draft_input(inp)
         self.existing_ids = {c["id"] for c in self.input["existing"]}
         self.id, self.token = secrets.token_hex(6), secrets.token_hex(16)
-        self.model, self.internal_url = model, internal_url
+        self.model, self.internal_url, self.verifier = model, internal_url, verifier
         self.dir = workdir / self.id
         self.dir.mkdir(parents=True)
         self.conv, self.aborted = None, False
@@ -714,11 +714,11 @@ class Run:
     on_cost = limit_reached = None
     stopped_by_limit = None
 
-    def __init__(self, inp, model, workdir: Path, internal_url: str):
+    def __init__(self, inp, model, workdir: Path, internal_url: str, *, verifier="claude"):
         self.input = validate_input(inp)
         self.env = self.input["env"]
         self.id, self.token = secrets.token_hex(6), secrets.token_hex(16)
-        self.model, self.internal_url = model, internal_url
+        self.model, self.internal_url, self.verifier = model, internal_url, verifier
         self.dir = workdir / self.id
         self.dir.mkdir(parents=True)
         self.pending, self.waiting, self.lock = queue.Queue(), {}, threading.Lock()
@@ -908,6 +908,16 @@ class Run:
             self.on_cost(res["total_cost_usd"])
         return res
 
+    def _codex(self, prompt, system, name, timeout=900, mcp=None):
+        res = codex.run(prompt, system, self.model, timeout, lambda: self.aborted, mcp)
+        (self.dir / f"{name}.json").write_text(json.dumps(res, indent=2))
+        return res
+
+    def label_session(self, prompt, system, name):
+        if self.verifier == "codex":
+            return self._codex(prompt, system, name, timeout=120)
+        return self._claude(prompt, system, ["--max-turns", "1"], name, timeout=120)
+
     def _limit_stop(self):
         """The spending limit's sentence once it is reached (it then stays reached for this run), else None."""
         if self.stopped_by_limit is None and self.limit_reached is not None:
@@ -923,17 +933,24 @@ class Run:
                             "situation_check": bool(situation_check), "situation": None, "reads": 0}
         self.progress["unit"] = unit
         name = unit.replace("/", "-") + ("" if role in ("discovery", "case") else f"-{role}")
-        mcp = {"mcpServers": {"gt": {"command": sys.executable, "args": [str(HERE / "proxy.py")], "env": {
+        proxy = {"command": sys.executable, "args": [str(HERE / "proxy.py")], "env": {
             "GT_SERVICE": self.internal_url, "GT_RUN": self.id, "GT_TOKEN": self.token, "GT_UNIT": unit,
-            "GT_ROLE": role, "GT_TOOLS": json.dumps(tools)}}}}
-        (self.dir / f"{name}.mcp.json").write_text(json.dumps(mcp))
+            "GT_ROLE": role, "GT_TOOLS": json.dumps(tools)}}
         finish = {"discovery": "submit_plan", "case": "submit_case", "anchor": "submit_anchor", "planner": "submit_cases",
                   "draft": "submit_draft"}[role]
-        allowed = [f"mcp__gt__{t}" for t in tools + [finish]]
         t0 = time.time()
-        res = self._claude(message, system, ["--mcp-config", str(self.dir / f"{name}.mcp.json"), "--allowedTools", *allowed,
-                                             "--max-turns", str(max_turns)], name)
-        self.conv = None
+        try:
+            if self.verifier == "codex":
+                proxy["env"]["GT_MAX_TOOL_CALLS"] = str(max_turns)
+                res = Run._codex(self, message, system, name, mcp={**proxy, "finish": finish})
+            else:
+                config = self.dir / f"{name}.mcp.json"
+                config.write_text(json.dumps({"mcpServers": {"gt": proxy}}))
+                allowed = [f"mcp__gt__{t}" for t in tools + [finish]]
+                res = self._claude(message, system, ["--mcp-config", str(config), "--allowedTools", *allowed,
+                                                     "--max-turns", str(max_turns)], name)
+        finally:
+            self.conv = None
         cause = None
         if conv["report"] is None:
             cause = "the run was aborted" if self.aborted else str(res.get("error") or res.get("subtype") or "it stopped without one")[:200]
@@ -1153,7 +1170,10 @@ class Run:
                 if self.input["plan_only"]:
                     results[prop["id"]]["verdict"] = "planned" if plan else "cant_tell"
             walkthrough = self.walk()            # 3. the walkthrough, if one was asked for: it decides no verdict
-            self.report = {"run": self.id, "service": {"version": VERSION, "model": self.model}, "aborted": self.aborted,
+            model_info = {"version": VERSION, "model": self.model}
+            if self.verifier == "codex":
+                model_info.update(verifier=self.verifier, model=self.model or "Codex default")
+            self.report = {"run": self.id, "service": model_info, "aborted": self.aborted,
                            "order": [p["id"] for p in order],
                            "properties": [results.get(p["id"], {"id": p["id"], "statement": p["statement"], "verdict": "cant_tell",
                                                                 "cases": [], "no_plan_because": "the run ended first"}) for p in props]}

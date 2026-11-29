@@ -36,11 +36,13 @@ Groundtruth is installed. The command is:
   $here/bin/groundtruth
 
 Next:
-  1. Start the verifier and the results pages on this machine (needs Claude Code installed and signed in):
-       $here/bin/groundtruth up
+  1. Start the verifier and the results pages. Choose one after signing in to its CLI:
+       $here/bin/groundtruth up --verifier claude
+       $here/bin/groundtruth up --verifier codex
   2. Give your coding agent the skill, from your project's folder:
        $here/bin/groundtruth install-skills .                  # Claude Code
        $here/bin/groundtruth install-skills . --agent copilot  # GitHub Copilot
+       $here/bin/groundtruth install-skills . --agent agents   # Codex
   3. Ask your agent to build something "and use groundtruth to verify it".
 See README.md for the rest.
 DONE

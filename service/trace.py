@@ -90,7 +90,7 @@ class Tracer:
         allowed = list(prompts.LABEL_QUESTIONS[kind][1])
         msg = prompts.label_message(kind, self.prop, tracing, what, hit, hit["lines"])
         for attempt in (1, 2):
-            res = self.run._claude(msg, prompts.LABEL, ["--max-turns", "1"], f"{self.unit.replace('/', '-')}-label-{n}-{attempt}", timeout=120)
+            res = self.run.label_session(msg, prompts.LABEL, f"{self.unit.replace('/', '-')}-label-{n}-{attempt}")
             self.cost += res.get("total_cost_usd") or 0
             try:
                 out = json.loads(re.search(r"\{.*\}", res.get("result", ""), re.S).group(0))
